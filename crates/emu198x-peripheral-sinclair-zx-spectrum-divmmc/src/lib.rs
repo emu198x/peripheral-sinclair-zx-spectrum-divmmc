@@ -45,9 +45,15 @@
 //!
 //! # Sources
 //!
-//! Fuse's `peripherals/ide/divmmc.c`, `divxxx.c` and `z80/z80_ops.c`
-//! (GPL-2, used for facts only) for the ports, the paging table, the
-//! traps and the reset rules; the card follows libspectrum's `mmc.c`.
+//! - Pavel Cimbal's *DivIDE programming model*, for the control register,
+//!   the paging table and the entry points. The DivMMC keeps these from
+//!   the DivIDE, and its designer publishes the document with the
+//!   interface.
+//! - The SD Association's *Physical Layer Simplified Specification*,
+//!   version 3.01, for the card.
+//! - Fuse's `peripherals/ide/divmmc.c` (GPL-2, used for facts only) for
+//!   the card's two ports and the sixteen banks, which that document
+//!   predates.
 
 mod sd_card;
 
