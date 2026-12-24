@@ -51,9 +51,9 @@
 //!   interface.
 //! - The SD Association's *Physical Layer Simplified Specification*,
 //!   version 3.01, for the card.
-//! - Fuse's `peripherals/ide/divmmc.c` (GPL-2, used for facts only) for
-//!   the card's two ports and the sixteen banks, which that document
-//!   predates.
+//! - The card's two ports and the sixteen banks postdate the first document.
+//!   I know them only from Fuse's `peripherals/ide/divmmc.c`. None of its code
+//!   is here.
 
 mod sd_card;
 
@@ -74,9 +74,6 @@ const PORT_CONTROL: u8 = 0xE3;
 const PORT_CARD_SELECT: u8 = 0xE7;
 const PORT_SPI: u8 = 0xEB;
 
-/// The entry points that page the interface in after their fetch.
-const LATE_TRAPS: [u16; 6] = [0x0000, 0x0008, 0x0038, 0x0066, 0x04C6, 0x0562];
-
 /// An EEPROM image that is not 8 KB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DivMmcEepromError {
@@ -96,23 +93,86 @@ impl std::fmt::Display for DivMmcEepromError {
 
 impl std::error::Error for DivMmcEepromError {}
 
-/// The interface's state.
+/// The control register bits that choose the bank at `$2000`.
+const BANK_BITS: u8 = 0x0F;
+
+/// The bank that stands in for the EEPROM under MAPRAM.
+const MAPRAM_BANK: usize = 3;
+
+/// The bits of the card select port that count, and their value when they
+/// select the card.
+const CARD_SELECT_BITS: u8 = 0b11;
+const CARD_SELECTED: u8 = 0b10;
+
+/// What the bus reads when the interface has nothing to put on it, and the
+/// contents of an erased EEPROM.
+const ALL_ONES: u8 = 0xFF;
+
+/// What fetching an opcode from an address does to the automapper.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trap {
+    /// Pages in once the opcode has been fetched.
+    EntryAfterFetch,
+    /// Pages in quickly enough to supply the opcode itself.
+    EntryBeforeFetch,
+    /// Pages out once the opcode has been fetched.
+    Exit,
+}
+
+impl Trap {
+    /// The trap at an address, if there is one.
+    ///
+    /// *DivIDE programming model*, "Memory mapping".
+    const fn at(addr: u16) -> Option<Self> {
+        match addr {
+            0x0000 | 0x0008 | 0x0038 | 0x0066 | 0x04C6 | 0x0562 => Some(Self::EntryAfterFetch),
+            0x3D00..=0x3DFF => Some(Self::EntryBeforeFetch),
+            0x1FF8..=0x1FFF => Some(Self::Exit),
+            _ => None,
+        }
+    }
+}
+
+/// A memory chip on the interface.
+#[derive(Clone, Copy)]
+enum Chip {
+    Eeprom,
+    Ram,
+}
+
+/// The memory cell that an address reaches while the interface is paged in.
+#[derive(Clone, Copy)]
+struct Cell {
+    chip: Chip,
+    /// The offset from the start of the chip.
+    offset: usize,
+    writable: bool,
+}
+
+/// A DivMMC and the card in its slot.
+///
+/// The order and types of the fields are the saved form.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DivMmc {
     attached: bool,
     eeprom: Vec<u8>,
+    /// All the banks, with bank 0 first.
     ram: Vec<u8>,
     control: u8,
-    /// Whether the CPU is inside the interface's code, by the traps:
-    /// whether it *would* be paged in if CONMEM, MAPRAM and the jumper
-    /// allowed it.
-    automap: bool,
+    /// Whether the last trap fetched was an entry point. This follows the
+    /// fetches even while automapping is disabled or CONMEM is set.
+    entered: bool,
+    /// Whether the interface is over the Spectrum ROM. [`Self::update_paging`]
+    /// works it out from the other fields.
     paged: bool,
-    /// The EEPROM write-protect jumper. Automapping needs it on, or
-    /// MAPRAM set.
+    /// Whether the jumper that protects the EEPROM is on: link E of the
+    /// *DivIDE programming model*. Automapping needs it, unless MAPRAM is set.
+    ///
+    /// Writes to the EEPROM follow a change at once. Paging follows it at the
+    /// next control write, trap or reset.
     pub eeprom_write_protect: bool,
     card_selected: bool,
-    /// The SD card slot.
+    /// The card slot.
     pub card: SdCard,
 }
 
@@ -123,16 +183,16 @@ impl Default for DivMmc {
 }
 
 impl DivMmc {
-    /// An unplugged interface with the jumper protecting the EEPROM and
-    /// an empty card slot.
+    /// An unplugged interface with an erased EEPROM, the jumper on and no
+    /// card.
     #[must_use]
     pub fn new() -> Self {
         Self {
             attached: false,
-            eeprom: vec![0xFF; DIVMMC_PAGE_BYTES],
-            ram: vec![0; DIVMMC_PAGE_BYTES * DIVMMC_RAM_BANKS],
+            eeprom: vec![ALL_ONES; DIVMMC_PAGE_BYTES],
+            ram: vec![0; DIVMMC_RAM_BANKS * DIVMMC_PAGE_BYTES],
             control: 0,
-            automap: false,
+            entered: false,
             paged: false,
             eeprom_write_protect: true,
             card_selected: false,
@@ -140,23 +200,24 @@ impl DivMmc {
         }
     }
 
-    /// Plugs the interface in with its EEPROM image, as from power-on:
-    /// RAM cleared and the control register zero.
+    /// Plugs the interface in with this EEPROM image, as at power-on: the RAM
+    /// and the whole control register are cleared.
+    ///
+    /// The jumper and the card stay as they are.
     ///
     /// # Errors
     ///
-    /// Returns an error, and leaves the interface as it was, if the image
-    /// is not 8 KB.
+    /// [`DivMmcEepromError`] if the image is not 8 KB. Nothing changes then.
     pub fn attach(&mut self, eeprom: &[u8]) -> Result<(), DivMmcEepromError> {
         if eeprom.len() != DIVMMC_PAGE_BYTES {
             return Err(DivMmcEepromError {
                 actual: eeprom.len(),
             });
         }
-        self.eeprom.copy_from_slice(eeprom);
+        self.attached = true;
+        self.eeprom = eeprom.to_vec();
         self.ram.fill(0);
         self.control = 0;
-        self.attached = true;
         self.reset();
         Ok(())
     }
@@ -167,139 +228,183 @@ impl DivMmc {
         self.attached
     }
 
-    /// Whether the interface is paged in over the bottom 16 KB.
+    /// Whether the interface is over the Spectrum ROM now.
     #[must_use]
     pub const fn is_paged(&self) -> bool {
         self.paged
     }
 
-    /// The control register, as last written with MAPRAM kept.
+    /// The control register: the last value written, with MAPRAM as it
+    /// stands. The CPU cannot read this.
     #[must_use]
     pub const fn control(&self) -> u8 {
         self.control
     }
 
-    /// The EEPROM, which esxDOS can rewrite while CONMEM is set and the
-    /// jumper is off.
+    /// The contents of the EEPROM.
     #[must_use]
     pub fn eeprom(&self) -> &[u8] {
         &self.eeprom
     }
 
-    /// One 8 KB RAM bank.
+    /// The contents of a RAM bank, or `None` if there is no such bank.
     #[must_use]
     pub fn ram_bank(&self, bank: usize) -> Option<&[u8]> {
-        self.ram
-            .get(bank * DIVMMC_PAGE_BYTES..(bank + 1) * DIVMMC_PAGE_BYTES)
+        let (banks, _) = self.ram.as_chunks::<DIVMMC_PAGE_BYTES>();
+        banks.get(bank).map(|bank| bank.as_slice())
     }
 
-    /// A reset: paged out and out of the interface's code, with every
-    /// control bit but MAPRAM cleared. RAM and the EEPROM keep their
-    /// contents and the card is put back in its idle state.
+    /// Presses reset. Memory and MAPRAM survive it; the rest of the control
+    /// register does not. The interface is paged out and the card deselected.
     pub fn reset(&mut self) {
+        // "RESET leaves it unchanged" (control register, MAPRAM).
         self.control &= MAPRAM;
-        self.automap = false;
+        self.entered = false;
+        self.card_selected = false;
         self.card.reset();
-        self.refresh();
+        self.update_paging();
     }
 
-    fn refresh(&mut self) {
-        self.paged = self.attached
-            && (self.control & CONMEM != 0
-                || (self.eeprom_write_protect || self.control & MAPRAM != 0) && self.automap);
-    }
-
-    fn set_automap(&mut self, automap: bool) {
-        self.automap = automap;
-        self.refresh();
-    }
-
-    fn bank(&self) -> usize {
-        usize::from(self.control) & (DIVMMC_RAM_BANKS - 1)
-    }
-
-    /// Whether a read from this port reaches the interface. Only the SPI
-    /// port can be read; the other two are write-only.
+    /// Whether the interface answers a read of this port. Only the SPI port
+    /// can be read.
     #[must_use]
     pub fn claims_read(&self, port: u16) -> bool {
-        self.attached && port as u8 == PORT_SPI
+        self.attached && low_byte(port) == PORT_SPI
     }
+
+    const fn conmem(&self) -> bool {
+        self.control & CONMEM != 0
+    }
+
+    const fn mapram(&self) -> bool {
+        self.control & MAPRAM != 0
+    }
+
+    /// Works out whether the interface is paged in.
+    ///
+    /// CONMEM pages it in by itself. An entry point does so only with the
+    /// jumper on or MAPRAM set ("Memory mapping").
+    const fn update_paging(&mut self) {
+        let automapping = self.eeprom_write_protect || self.mapram();
+        self.paged = self.attached && (self.conmem() || (self.entered && automapping));
+    }
+
+    /// Records that the CPU has fetched from an entry or exit point.
+    const fn spring(&mut self, trap: Trap) {
+        if self.attached {
+            self.entered = !matches!(trap, Trap::Exit);
+            self.update_paging();
+        }
+    }
+
+    /// The cell that an address reaches, or `None` if the interface leaves
+    /// the address to the Spectrum.
+    ///
+    /// This is the paging table at the end of "Memory mapping".
+    fn cell(&self, addr: u16) -> Option<Cell> {
+        if !self.paged {
+            return None;
+        }
+        let addr = usize::from(addr);
+        let within_page = addr % DIVMMC_PAGE_BYTES;
+        let ram_cell = |bank: usize, writable| Cell {
+            chip: Chip::Ram,
+            offset: bank * DIVMMC_PAGE_BYTES + within_page,
+            writable,
+        };
+        // CONMEM overrides MAPRAM, in what is mapped and in what is protected.
+        let mapram = self.mapram() && !self.conmem();
+        match addr / DIVMMC_PAGE_BYTES {
+            0 if mapram => Some(ram_cell(MAPRAM_BANK, false)),
+            0 => Some(Cell {
+                chip: Chip::Eeprom,
+                offset: within_page,
+                writable: self.conmem() && !self.eeprom_write_protect,
+            }),
+            1 => {
+                let bank = usize::from(self.control & BANK_BITS);
+                Some(ram_cell(bank, !(mapram && bank == MAPRAM_BANK)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The part of a port address that the interface decodes.
+const fn low_byte(port: u16) -> u8 {
+    port.to_le_bytes()[0]
 }
 
 impl Peripheral for DivMmc {
     fn claims_port(&self, port: u16) -> bool {
-        self.attached && matches!(port as u8, PORT_CONTROL | PORT_CARD_SELECT | PORT_SPI)
+        self.attached && matches!(low_byte(port), PORT_CONTROL | PORT_CARD_SELECT | PORT_SPI)
     }
 
     fn read(&mut self, port: u16) -> u8 {
-        if port as u8 == PORT_SPI && self.card_selected {
+        if self.claims_read(port) && self.card_selected {
             self.card.read()
         } else {
-            0xFF
+            ALL_ONES
         }
     }
 
     fn write(&mut self, port: u16, value: u8) {
-        match port as u8 {
+        if !self.attached {
+            return;
+        }
+        match low_byte(port) {
             PORT_CONTROL => {
+                // Once set, only power-on clears MAPRAM.
                 self.control = value | (self.control & MAPRAM);
-                self.refresh();
+                self.update_paging();
             }
-            PORT_CARD_SELECT => self.card_selected = value & 0x03 == 0x02,
+            PORT_CARD_SELECT => self.card_selected = value & CARD_SELECT_BITS == CARD_SELECTED,
             PORT_SPI if self.card_selected => self.card.write(value),
             _ => {}
         }
     }
 
+    /// Springs the traps that page in before the opcode is fetched: 100 ns
+    /// into the fetch, says the programming model.
     fn on_m1(&mut self, addr: u16) {
-        if self.attached && addr & 0xFF00 == 0x3D00 {
-            self.set_automap(true);
+        if let Some(trap @ Trap::EntryBeforeFetch) = Trap::at(addr) {
+            self.spring(trap);
         }
     }
 }
 
 impl MemoryIntercept for DivMmc {
     fn read_memory(&self, addr: u16) -> Option<u8> {
-        if !self.paged || addr >= 0x4000 {
-            return None;
-        }
-        let offset = usize::from(addr) & (DIVMMC_PAGE_BYTES - 1);
-        let byte = if addr >= 0x2000 {
-            self.ram[self.bank() * DIVMMC_PAGE_BYTES + offset]
-        } else if self.control & (CONMEM | MAPRAM) == MAPRAM {
-            self.ram[3 * DIVMMC_PAGE_BYTES + offset]
-        } else {
-            self.eeprom[offset]
+        let cell = self.cell(addr)?;
+        let chip = match cell.chip {
+            Chip::Eeprom => &self.eeprom,
+            Chip::Ram => &self.ram,
         };
-        Some(byte)
+        // Only a damaged saved state can have a chip too small for the offset.
+        Some(chip.get(cell.offset).copied().unwrap_or(ALL_ONES))
     }
 
     fn write_memory(&mut self, addr: u16, value: u8) -> bool {
-        if !self.paged || addr >= 0x4000 {
+        let Some(cell) = self.cell(addr) else {
             return false;
-        }
-        let offset = usize::from(addr) & (DIVMMC_PAGE_BYTES - 1);
-        let conmem = self.control & CONMEM != 0;
-        let mapram = self.control & MAPRAM != 0;
-        if addr >= 0x2000 {
-            let bank = self.bank();
-            if conmem || !mapram || bank != 3 {
-                self.ram[bank * DIVMMC_PAGE_BYTES + offset] = value;
-            }
-        } else if conmem && !self.eeprom_write_protect {
-            self.eeprom[offset] = value;
+        };
+        let chip = match cell.chip {
+            Chip::Eeprom => &mut self.eeprom,
+            Chip::Ram => &mut self.ram,
+        };
+        if cell.writable
+            && let Some(byte) = chip.get_mut(cell.offset)
+        {
+            *byte = value;
         }
         true
     }
 
+    /// Springs the traps that act in the refresh cycle, once the opcode has
+    /// been fetched.
     fn after_m1(&mut self, addr: u16) {
-        if !self.attached {
-            return;
-        }
-        if addr & 0xFFF8 == 0x1FF8 {
-            self.set_automap(false);
-        } else if LATE_TRAPS.contains(&addr) {
-            self.set_automap(true);
+        if let Some(trap @ (Trap::EntryAfterFetch | Trap::Exit)) = Trap::at(addr) {
+            self.spring(trap);
         }
     }
 }

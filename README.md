@@ -65,7 +65,7 @@ The tests are unit tests in
 and in
 [`src/sd_card.rs`](https://github.com/emu198x/peripheral-sinclair-zx-spectrum-divmmc/blob/main/crates/emu198x-peripheral-sinclair-zx-spectrum-divmmc/src/sd_card.rs).
 The card's tests name the section of the specification they check. The source's header comments record where the
-rules came from: the *DivIDE programming model* for the control register,
+rules came from: Pavel Cimbal's *DivIDE programming model* for the control register,
 paging and automapping, the SD Association's *Physical Layer Simplified
 Specification* 3.01 for the card, and Fuse's `peripherals/ide/divmmc.c` for
 the card's ports and the number of banks.
@@ -73,7 +73,7 @@ the card's ports and the number of banks.
 | Area | Checked against |
 |---|---|
 | Control register, paging, automapping and reset | The *DivIDE programming model*, read against the code; the tests assert the same rules |
-| Card ports and number of banks | Taken from Fuse; the tests name no other source |
+| Card ports and number of banks | Known only from Fuse; the tests name no other source |
 | SD card commands | *Physical Layer Simplified Specification* 3.01, section by section |
 | The whole interface | esxDOS 0.8.9 starts, lists a FAT16 card and makes a folder on it, on an emulated 48K Spectrum. I ran this by hand; the firmware isn't ours to include |
 
@@ -134,4 +134,5 @@ The crate is versioned on its own and bumps only when it changes; see the
 Releases go through release-plz: merging its release pull request tags the
 crate and publishes it.
 
-Licensed GPL-2.0-or-later.
+Licensed under MIT or Apache-2.0, whichever you prefer. The repository's
+`docs/provenance.md` says how we checked the code.
