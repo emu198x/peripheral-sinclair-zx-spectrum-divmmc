@@ -64,15 +64,18 @@ The tests are unit tests in
 [`src/tests.rs`](https://github.com/emu198x/peripheral-sinclair-zx-spectrum-divmmc/blob/main/crates/emu198x-peripheral-sinclair-zx-spectrum-divmmc/src/tests.rs)
 and in
 [`src/sd_card.rs`](https://github.com/emu198x/peripheral-sinclair-zx-spectrum-divmmc/blob/main/crates/emu198x-peripheral-sinclair-zx-spectrum-divmmc/src/sd_card.rs).
-They name no outside source. The source's header comments record where the
-rules came from: Fuse's `peripherals/ide/divmmc.c`, `divxxx.c` and
-`z80/z80_ops.c` for the ports, the paging table, the traps and the reset
-rules, and libspectrum's `mmc.c` for the card.
+The card's tests name the section of the specification they check. The source's header comments record where the
+rules came from: the *DivIDE programming model* for the control register,
+paging and automapping, the SD Association's *Physical Layer Simplified
+Specification* 3.01 for the card, and Fuse's `peripherals/ide/divmmc.c` for
+the card's ports and the number of banks.
 
 | Area | Checked against |
 |---|---|
-| Ports, paging, automapping and reset | Rules taken from Fuse; the tests assert them and name no other source |
-| SD card commands | Rules taken from libspectrum's `mmc.c`; the tests name no other source |
+| Control register, paging, automapping and reset | The *DivIDE programming model*, read against the code; the tests assert the same rules |
+| Card ports and number of banks | Taken from Fuse; the tests name no other source |
+| SD card commands | *Physical Layer Simplified Specification* 3.01, section by section |
+| The whole interface | esxDOS 0.8.9 starts, lists a FAT16 card and makes a folder on it, on an emulated 48K Spectrum. I ran this by hand; the firmware isn't ours to include |
 
 No test here compares the crate with a real DivMMC or a real SD card.
 
@@ -90,14 +93,15 @@ No accuracy bugs are open against this crate.
 
 These are places where I don't know that the crate is right.
 
-- **The rules come from emulators, not from hardware.** The ports, paging
-  and automapping follow Fuse, and the card follows libspectrum. I have no
-  measurement from a real DivMMC or SD card to check them.
+- **Nothing here has been measured.** The rules come from documents, and the
+  card's ports from Fuse. I have no measurement from a real DivMMC or SD card
+  to check them.
 
 ## Not modelled
 
 - **A real card's wait bytes.** Responses are ready at once.
-- **CRCs.** The card ignores them.
+- **Checking CRCs.** The card sends correct ones with its data but ignores
+  the ones it receives.
 - **Commands beyond the list above.** Any other command is answered as an
   illegal command.
 - **Cards other than SDHC.** Image sizes are whole multiples of 512 KB, up to
