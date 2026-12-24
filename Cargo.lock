@@ -31,7 +31,7 @@ checksum = "47655193f66d0286491d3f3d8e7155c1e3c01451d3b924aae70bbea5896c3af5"
 
 [[package]]
 name = "emu198x-peripheral-sinclair-zx-spectrum-divmmc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "emu198x-bus-sinclair-zx-spectrum",
  "postcard",

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/emu198x/peripheral-sinclair-zx-spectrum-divmmc/compare/emu198x-peripheral-sinclair-zx-spectrum-divmmc-v0.1.1...emu198x-peripheral-sinclair-zx-spectrum-divmmc-v0.1.2) - 2026-12-24
+
+### Fixed
+
+- *(divmmc)* write the SD card from the SD Association's specification
+
 ## [0.1.1] - 2026-12-02
 
 ### Changed
