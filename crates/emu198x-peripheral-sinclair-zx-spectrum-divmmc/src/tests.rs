@@ -185,6 +185,18 @@ fn reset_keeps_only_mapram() {
 }
 
 #[test]
+fn reset_deselects_the_card() {
+    let mut divmmc = interface();
+    divmmc.card.insert(vec![0; SD_IMAGE_UNIT]).expect("512 KB");
+    divmmc.write(CARD_SELECT, 0xFE);
+    divmmc.reset();
+    for byte in [0x40, 0, 0, 0, 0, 0x95] {
+        divmmc.write(SPI, byte);
+    }
+    assert_eq!(divmmc.read(SPI), 0xFF);
+}
+
+#[test]
 fn the_card_answers_only_when_selected() {
     let mut divmmc = interface();
     divmmc.card.insert(vec![0; SD_IMAGE_UNIT]).expect("512 KB");
