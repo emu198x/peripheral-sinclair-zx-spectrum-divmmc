@@ -25,9 +25,9 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "emu198x-bus-sinclair-zx-spectrum"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47655193f66d0286491d3f3d8e7155c1e3c01451d3b924aae70bbea5896c3af5"
+checksum = "67dcd2fdc819ab8ac7d18f4ffb012c9a17e0892a3b595e50bdea62150b3baf76"
 
 [[package]]
 name = "emu198x-peripheral-sinclair-zx-spectrum-divmmc"
